@@ -1,0 +1,15 @@
+name: test-access
+on: workflow_dispatch
+jobs:
+  t:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: denoland/setup-deno@v2
+        with: {deno-version: v2.x}
+      - run: |
+          curl -s -o /dev/null -w "C14 API: %{http_code}\n" -A "Mozilla/5.0" "https://tv.c14.co.il/api/info?tenantUid=n14w&lang=HEB&platform=BROWSER" || true
+          pip install -q -U "yt-dlp[default]"
+          V=$(yt-dlp --flat-playlist --playlist-end 3 --print id "https://www.youtube.com/channel/UCKEImtWikw9usC1pl_9m1nQ/videos" | head -1)
+          echo "latest: $V"
+          yt-dlp -f bestaudio --max-filesize 30M -o a.%(ext)s "https://www.youtube.com/watch?v=$V" 2>&1 | tail -5
+          ls -la a.* 2>/dev/null && echo "YOUTUBE DOWNLOAD OK" || echo "YOUTUBE DOWNLOAD FAILED"
