@@ -7,9 +7,22 @@ jobs:
       - uses: denoland/setup-deno@v2
         with: {deno-version: v2.x}
       - run: |
-          curl -s -o /dev/null -w "C14 API: %{http_code}\n" -A "Mozilla/5.0" "https://tv.c14.co.il/api/info?tenantUid=n14w&lang=HEB&platform=BROWSER" || true
-          pip install -q -U "yt-dlp[default]"
+          pip install -q -U "yt-dlp[default]" bgutil-ytdlp-pot-provider
           V=$(yt-dlp --flat-playlist --playlist-end 3 --print id "https://www.youtube.com/channel/UCKEImtWikw9usC1pl_9m1nQ/videos" | sed -n 1p)
           echo "latest: $V"
-          yt-dlp -f bestaudio --max-filesize 30M -o "a.%(ext)s" "https://www.youtube.com/watch?v=$V" 2>&1 | tail -5
-          ls -la a.* 2>/dev/null && echo "YOUTUBE DOWNLOAD OK" || echo "YOUTUBE DOWNLOAD FAILED"
+          for c in default tv_simply tv web_embedded mweb android_vr ios web_safari; do
+            rm -f a.*
+            if [ $c = default ]; then EA=""; else EA="--extractor-args youtube:player_client=$c"; fi
+            timeout 120 yt-dlp $EA -f "bestaudio/best" --max-filesize 30M -o "a.%(ext)s" "https://www.youtube.com/watch?v=$V" > log.txt 2>&1
+            if ls a.* >/dev/null 2>&1; then echo "RESULT $c: OK"; else echo "RESULT $c: FAIL $(grep -i error log.txt | tail -1 | cut -c1-150)"; fi
+          done
+      - name: with PO token server
+        run: |
+          docker run -d -p 4416:4416 --init brainicism/bgutil-ytdlp-pot-provider >/dev/null; sleep 8
+          V=$(yt-dlp --flat-playlist --playlist-end 3 --print id "https://www.youtube.com/channel/UCKEImtWikw9usC1pl_9m1nQ/videos" | sed -n 1p)
+          for c in default mweb web_safari; do
+            rm -f a.*
+            if [ $c = default ]; then EA=""; else EA="--extractor-args youtube:player_client=$c"; fi
+            timeout 150 yt-dlp $EA -f "bestaudio/best" --max-filesize 30M -o "a.%(ext)s" "https://www.youtube.com/watch?v=$V" > log.txt 2>&1
+            if ls a.* >/dev/null 2>&1; then echo "RESULT POT $c: OK"; else echo "RESULT POT $c: FAIL $(grep -i error log.txt | tail -1 | cut -c1-150)"; fi
+          done
