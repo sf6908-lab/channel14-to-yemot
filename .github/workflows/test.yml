@@ -4,27 +4,12 @@ jobs:
   t:
     runs-on: ubuntu-latest
     steps:
-      - uses: denoland/setup-deno@v2
-        with: {deno-version: v2.x}
+      - uses: actions/checkout@v4
       - run: |
           set +e
-          pip install -q -U "yt-dlp[default]" bgutil-ytdlp-pot-provider
-          V=$(yt-dlp --flat-playlist --playlist-end 3 --print id "https://www.youtube.com/channel/UCKEImtWikw9usC1pl_9m1nQ/videos" | sed -n 1p)
-          echo "latest: $V"
-          for c in default tv_simply tv web_embedded mweb android_vr ios web_safari; do
-            rm -f a.*
-            if [ $c = default ]; then EA=""; else EA="--extractor-args youtube:player_client=$c"; fi
-            timeout 120 yt-dlp $EA -f "bestaudio/best" --max-filesize 30M -o "a.%(ext)s" "https://www.youtube.com/watch?v=$V" > log.txt 2>&1
-            if ls a.* >/dev/null 2>&1; then echo "RESULT $c: OK"; else echo "RESULT $c: FAIL $(grep -i error log.txt | tail -1 | cut -c1-150)"; fi
-          done
-      - name: with PO token server
-        run: |
-          set +e
-          docker run -d -p 4416:4416 --init brainicism/bgutil-ytdlp-pot-provider >/dev/null; sleep 8
-          V=$(yt-dlp --flat-playlist --playlist-end 3 --print id "https://www.youtube.com/channel/UCKEImtWikw9usC1pl_9m1nQ/videos" | sed -n 1p)
-          for c in default mweb web_safari; do
-            rm -f a.*
-            if [ $c = default ]; then EA=""; else EA="--extractor-args youtube:player_client=$c"; fi
-            timeout 150 yt-dlp $EA -f "bestaudio/best" --max-filesize 30M -o "a.%(ext)s" "https://www.youtube.com/watch?v=$V" > log.txt 2>&1
-            if ls a.* >/dev/null 2>&1; then echo "RESULT POT $c: OK"; else echo "RESULT POT $c: FAIL $(grep -i error log.txt | tail -1 | cut -c1-150)"; fi
-          done
+          U="https://r.il.cdn-redge.media/livedash/oil/ch14/live/now14/live.livx?indexMode&startTime=819617400000&stopTime=819617700000"
+          curl -sL -o m.xml -w "CDN %{http_code} %{size_download}\n" -A "Mozilla/5.0" "$U"
+          sudo apt-get install -y -qq ffmpeg >/dev/null 2>&1
+          timeout 200 ffmpeg -loglevel error -y -i "$U" -map 0:a -vn -ac 1 -ar 22050 -b:a 48k t.mp3; ls -la t.mp3 && echo "RESULT CDN AUDIO OK"
+          pip install -q patchright && python -m patchright install --with-deps chromium >/dev/null 2>&1
+          xvfb-run -a python b.py
