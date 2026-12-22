@@ -1,18 +1,29 @@
-"""Checks the Channel 14 YouTube channel for new videos and uploads their audio to Yemot HaMashiach extension 2."""
-import json, os, subprocess, sys, time, glob
+"""Records finished Channel 14 programmes from the channel's own catch-up server (tv.c14.co.il)
+and uploads their audio to Yemot HaMashiach extension 2."""
+import gzip, json, os, re, subprocess, sys, time
 import xml.etree.ElementTree as ET
-import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone, timedelta
 import requests
 
-CHANNEL_ID = "UCKEImtWikw9usC1pl_9m1nQ"   # ערוץ 14 (C14)
+# The archive server the c14 website player uses (catch-up of the live channel)
+CDN = "https://r.il.cdn-redge.media/livedash/oil/ch14/live/now14/live.livx"
+EPOCH = datetime(2001, 1, 1, tzinfo=timezone.utc)      # the server counts ms from 2001-01-01 UTC
+EPG_URLS = ["https://www.open-epg.com/files/israel.xml.gz", "https://www.open-epg.com/files/israel.xml"]
+EPG_CHANNEL = "channel14.il"
 YEMOT_PATH = os.environ.get("YEMOT_PATH", "ivr2:2/")
 TOKEN = os.environ.get("YEMOT_TOKEN", "")
 if not TOKEN and os.environ.get("YEMOT_SYSTEM") and os.environ.get("YEMOT_PASSWORD"):
     TOKEN = f'{os.environ["YEMOT_SYSTEM"].strip()}:{os.environ["YEMOT_PASSWORD"].strip()}'
 STATE_FILE = "state.json"
-ATTEMPTS = 10            # ניסיונות לכל קובץ
-FIRST_RUN_UPLOAD = 3     # בהרצה הראשונה מעלים רק את 3 האחרונים
-COOKIES = "cookies.txt" if os.path.exists("cookies.txt") else None
+ATTEMPTS = 10
+FIRST_RUN_UPLOAD = 3          # בהרצה הראשונה: רק 3 התוכניות האחרונות
+LOOKBACK_HOURS = 24
+MIN_MINUTES = 8               # מדלגים על מבזקים קצרים
+SKIP_WORDS = ["(ש.ח.)", "מבזק"]   # שידור חוזר של מה שכבר עלה, ומבזקים
+UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36",
+      "Referer": "https://tv.c14.co.il/", "Origin": "https://tv.c14.co.il"}
+S = requests.Session(); S.headers.update(UA)
 
 
 def log(*a):
@@ -22,86 +33,115 @@ def log(*a):
 def load_state():
     if os.path.exists(STATE_FILE):
         with open(STATE_FILE, encoding="utf-8") as f:
-            return json.load(f)
-    return {"done": [], "failed": {}}
+            s = json.load(f)
+        if "epg_done" in s:
+            return s
+    return {"epg_done": [], "failed": {}}
 
 
 def save_state(s):
-    s["done"] = s["done"][-3000:]
+    s["epg_done"] = s["epg_done"][-3000:]
     with open(STATE_FILE, "w", encoding="utf-8") as f:
         json.dump(s, f, ensure_ascii=False, indent=1)
 
 
-def latest_videos():
-    """Regular uploads from the channel's Videos tab (no Shorts, no live), newest first."""
-    ids = []
-    cmd = ["yt-dlp", "--flat-playlist", "--playlist-end", "15", "--print", "%(id)s|%(live_status)s",
-           f"https://www.youtube.com/channel/{CHANNEL_ID}/videos"]
-    if COOKIES:
-        cmd[1:1] = ["--cookies", COOKIES]
-    try:
-        out = subprocess.run(cmd, capture_output=True, text=True, timeout=120).stdout
-        for line in out.splitlines():
-            vid, _, live = line.partition("|")
-            if vid and live not in ("is_live", "is_upcoming"):
-                ids.append(vid)
-    except Exception as e:
-        log("videos tab failed:", e)
-    if not ids:  # fallback: RSS feed
-        url = f"https://www.youtube.com/feeds/videos.xml?channel_id={CHANNEL_ID}"
-        xml = urllib.request.urlopen(url, timeout=30).read()
-        ns = {"a": "http://www.w3.org/2005/Atom", "yt": "http://www.youtube.com/xml/schemas/2015"}
-        for e in ET.fromstring(xml).findall("a:entry", ns):
-            link = e.find("a:link", ns).get("href", "")
-            if "/shorts/" not in link:
-                ids.append(e.find("yt:videoId", ns).text)
-    return ids
+def parse_t(t):
+    return datetime.strptime(t[:14], "%Y%m%d%H%M%S").replace(tzinfo=timezone(timedelta(
+        hours=int(t[15:18]), minutes=int(t[15] + t[18:20]))))
 
 
-def download(vid):
-    for f in glob.glob("audio.*"):
-        os.remove(f)
-    cmd = ["yt-dlp", "-f", "bestaudio/best", "-x", "--audio-format", "mp3",
-           "--audio-quality", "32K", "--postprocessor-args", "ExtractAudio:-ac 1 -ar 22050",
-           "--match-filter", "!is_live & duration>60",
-           "-o", "audio.%(ext)s", f"https://www.youtube.com/watch?v={vid}"]
-    if COOKIES:
-        cmd[1:1] = ["--cookies", COOKIES]
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=1800)
-    if os.path.exists("audio.mp3"):
-        return "audio.mp3"
-    if "does not pass filter" in r.stdout:
-        return "skip"
-    raise RuntimeError((r.stderr or r.stdout)[-600:])
+def schedule():
+    for u in EPG_URLS:
+        try:
+            r = S.get(u, timeout=90); r.raise_for_status()
+            data = gzip.decompress(r.content) if u.endswith(".gz") else r.content
+            root = ET.fromstring(data)
+            out = []
+            for p in root.iter("programme"):
+                if p.get("channel") != EPG_CHANNEL:
+                    continue
+                out.append({"start": parse_t(p.get("start")), "stop": parse_t(p.get("stop")),
+                            "title": (p.findtext("title") or "").strip()})
+            if out:
+                return out
+        except Exception as e:
+            log("EPG failed", u, e)
+    return []
 
 
-def upload(path):
+def ms(dt):
+    return int((dt - EPOCH).total_seconds() * 1000)
+
+
+def fetch(url, tries=6):
+    for i in range(tries):
+        try:
+            r = S.get(url, timeout=60)
+            if r.status_code == 200 and r.content:
+                return r.content
+            err = r.status_code
+        except Exception as e:
+            err = e
+        time.sleep(2 + 3 * i)
+    raise RuntimeError(f"segment failed {url[-80:]}: {err}")
+
+
+def download(prog, out="audio.mp3"):
+    """Downloads the audio track of [start, stop) from the catch-up server and converts to MP3."""
+    r = S.get(f"{CDN}?indexMode&startTime={ms(prog['start'])}&stopTime={ms(prog['stop'])}", timeout=60)
+    r.raise_for_status()
+    base = r.url.split("?")[0]
+    mpd = r.text
+    aset = mpd[mpd.index('contentType="audio"'):]
+    tmpl = re.search(r"<SegmentTemplate([^>]*)/>", aset).group(1)
+    attr = dict(re.findall(r'(\w+)="([^"]*)"', tmpl))
+    rep = re.search(r'<Representation id="([^"]+)"[^>]*bandwidth="(\d+)"', aset)
+    rid, bw = rep.group(1), rep.group(2)
+    dur = int(attr["duration"]) / int(attr["timescale"])
+    total = re.search(r'mediaPresentationDuration="PT(?:(\d+)H)?(?:(\d+)M)?(?:([\d.]+)S)?"', mpd)
+    secs = int(total.group(1) or 0) * 3600 + int(total.group(2) or 0) * 60 + float(total.group(3) or 0)
+    n = int(-(-secs // dur))
+    first = int(attr["startNumber"])
+    fill = lambda s, extra={}: base + s.replace("&amp;", "&").replace("$RepresentationID$", rid).replace(
+        "$Bandwidth$", bw).replace("$Number$", str(extra.get("n", "")))
+    init = fetch(fill(attr["initialization"]))
+    with ThreadPoolExecutor(12) as ex:
+        segs = list(ex.map(lambda i: fetch(fill(attr["media"], {"n": first + i})), range(n)))
+    with open("audio.mp4", "wb") as f:
+        f.write(init)
+        for s in segs:
+            f.write(s)
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-i", "audio.mp4", "-vn", "-ac", "1", "-ar", "22050",
+                    "-b:a", "32k", out], check=True, timeout=1800)
+    os.remove("audio.mp4")
+    log(f"  downloaded {n} segments, {secs/60:.0f} min")
+    return out
+
+
+def upload(path, title):
     with open(path, "rb") as f:
         r = requests.post("https://www.call2all.co.il/ym/api/UploadFile",
                           data={"token": TOKEN, "path": YEMOT_PATH, "convertAudio": "1", "autoNumbering": "true"},
-                          files={"file": ("audio.mp3", f, "audio/mpeg")}, timeout=600)
+                          files={"file": ("audio.mp3", f, "audio/mpeg")}, timeout=900)
     j = r.json()
     if j.get("responseStatus") != "OK":
         raise RuntimeError(f"Yemot: {j}")
     return j
 
 
-def process(vid):
+def process(prog):
     last = None
     for i in range(1, ATTEMPTS + 1):
         try:
-            p = download(vid)
-            if p == "skip":
-                log(vid, "skipped (short/live)")
-                return True
-            upload(p)
-            log(vid, "uploaded on attempt", i)
+            p = download(prog)
+            upload(p, prog["title"])
+            log("  uploaded on attempt", i)
             return True
         except Exception as e:
             last = e
-            log(vid, f"attempt {i}/{ATTEMPTS} failed:", str(e)[:300])
-            time.sleep(min(20 * i, 60))
-    log(vid, "giving up for this run:", str(last)[:300])
+            log(f"  attempt {i}/{ATTEMPTS} failed:", str(e)[:300])
+            time.sleep(min(15 * i, 60))
+    log("  giving up for this run:", str(last)[:300])
     return False
 
 
@@ -110,22 +150,29 @@ def main():
         log("Yemot password secret (YEMOT_PASSWORD) is missing")
         return
     state = load_state()
-    first_run = not state["done"] and not state["failed"]
-    vids = latest_videos()
-    log("found", len(vids), "videos")
-    new = [v for v in vids if v not in state["done"]]
+    first_run = not state["epg_done"] and not state["failed"]
+    now = datetime.now(timezone.utc)
+    progs = [p for p in schedule()
+             if p["stop"] <= now - timedelta(minutes=3)
+             and p["stop"] >= now - timedelta(hours=LOOKBACK_HOURS)
+             and (p["stop"] - p["start"]) >= timedelta(minutes=MIN_MINUTES)
+             and not any(w in p["title"] for w in SKIP_WORDS)]
+    progs.sort(key=lambda p: p["start"])
+    log("finished programmes in window:", len(progs))
+    key = lambda p: p["start"].strftime("%Y%m%d%H%M")
+    new = [p for p in progs if key(p) not in state["epg_done"]]
     if first_run:
-        state["done"].extend(new[FIRST_RUN_UPLOAD:])
-        new = new[:FIRST_RUN_UPLOAD]
-    for vid in reversed(new):  # oldest first, so numbering follows upload order
-        if process(vid):
-            state["done"].append(vid)
-            state["failed"].pop(vid, None)
+        state["epg_done"].extend(key(p) for p in new[:-FIRST_RUN_UPLOAD])
+        new = new[-FIRST_RUN_UPLOAD:]
+    for p in new:  # oldest first
+        log(p["start"].strftime("%d/%m %H:%M UTC"), p["title"])
+        k = key(p)
+        if process(p):
+            state["epg_done"].append(k); state["failed"].pop(k, None)
         else:
-            n = state["failed"].get(vid, 0) + 1
-            state["failed"][vid] = n
-            if n >= 3:  # 3 runs x 10 attempts each, then stop trying this one
-                state["done"].append(vid)
+            state["failed"][k] = state["failed"].get(k, 0) + 1
+            if state["failed"][k] >= 3:
+                state["epg_done"].append(k)
         save_state(state)
     save_state(state)
 
