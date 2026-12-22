@@ -1,5 +1,5 @@
 """Records finished Channel 14 programmes from the channel's own catch-up server (tv.c14.co.il)
-and uploads their audio to Yemot HaMashiach extension 2."""
+and uploads their audio to Yemot HaMashiach extension 2, cut into short parts at natural pauses."""
 import gzip, json, os, re, subprocess, sys, time
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
@@ -21,6 +21,8 @@ FIRST_RUN_UPLOAD = 3          # בהרצה הראשונה: רק 3 התוכניו
 LOOKBACK_HOURS = 24
 MIN_MINUTES = 8               # מדלגים על מבזקים קצרים
 SKIP_WORDS = ["(ש.ח.)", "מבזק"]   # שידור חוזר של מה שכבר עלה, ומבזקים
+PART_MIN, PART_TARGET, PART_MAX = 6, 10, 15   # אורך כל קטע בדקות
+SPLIT_VERSION = 1
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36",
       "Referer": "https://tv.c14.co.il/", "Origin": "https://tv.c14.co.il"}
 S = requests.Session(); S.headers.update(UA)
@@ -118,6 +120,68 @@ def download(prog, out="audio.mp3"):
     return out
 
 
+def silences(path):
+    """Returns the pauses in the audio as (middle_second, length)."""
+    r = subprocess.run(["ffmpeg", "-hide_banner", "-i", path, "-af", "silencedetect=noise=-32dB:d=0.35",
+                        "-f", "null", "-"], capture_output=True, text=True, timeout=1800)
+    out, start = [], None
+    for line in r.stderr.splitlines():
+        m = re.search(r"silence_start: ([\d.]+)", line)
+        if m:
+            start = float(m.group(1)); continue
+        m = re.search(r"silence_end: ([\d.]+) \| silence_duration: ([\d.]+)", line)
+        if m and start is not None:
+            out.append(((start + float(m.group(1))) / 2, float(m.group(2)))); start = None
+    return out
+
+
+def duration(path):
+    r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path],
+                       capture_output=True, text=True)
+    return float(r.stdout.strip())
+
+
+def split(path):
+    """Cuts the programme into parts of about PART_TARGET minutes, each cut at the longest pause nearby."""
+    total = duration(path)
+    sil = silences(path)
+    cuts, pos = [], 0.0
+    while total - pos > PART_MAX * 60:
+        lo, hi = pos + PART_MIN * 60, pos + PART_MAX * 60
+        cand = [s for s in sil if lo <= s[0] <= hi]
+        if cand:
+            # prefer long pauses, and among similar ones the one nearest the target length
+            best = max(cand, key=lambda s: s[1] - abs(s[0] - (pos + PART_TARGET * 60)) / 600)
+            cut = best[0]
+        else:
+            cut = pos + PART_TARGET * 60
+        cuts.append(cut); pos = cut
+    bounds = [0.0] + cuts + [total]
+    parts = []
+    for i in range(len(bounds) - 1):
+        name = f"part{i+1:02d}.mp3"
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-ss", f"{bounds[i]:.2f}", "-to", f"{bounds[i+1]:.2f}",
+                        "-i", path, "-c", "copy", name], check=True, timeout=600)
+        parts.append(name)
+    log(f"  split into {len(parts)} parts")
+    return parts
+
+
+def yemot(method, **data):
+    r = requests.post(f"https://www.call2all.co.il/ym/api/{method}", data={"token": TOKEN, **data}, timeout=120)
+    return r.json()
+
+
+def clear_extension():
+    """One-time: removes the full-length programmes uploaded before splitting existed."""
+    j = yemot("GetIVR2Dir", path=YEMOT_PATH.rstrip("/"))
+    files = [f["what"] for f in j.get("files", []) if f.get("fileType") == "AUDIO" or
+             str(f.get("what", "")).lower().endswith((".wav", ".mp3"))]
+    log("removing old full programmes:", len(files))
+    if files:
+        log("  ", yemot("FileAction", action="delete", **{f"what{i}": w for i, w in enumerate(files)}).get("responseStatus"))
+
+
 def upload(path, title):
     with open(path, "rb") as f:
         r = requests.post("https://www.call2all.co.il/ym/api/UploadFile",
@@ -133,8 +197,14 @@ def process(prog):
     last = None
     for i in range(1, ATTEMPTS + 1):
         try:
-            p = download(prog)
-            upload(p, prog["title"])
+            if not prog.get("_parts"):
+                prog["_parts"] = split(download(prog))
+                prog["_sent"] = 0
+            while prog["_sent"] < len(prog["_parts"]):
+                upload(prog["_parts"][prog["_sent"]], prog["title"])
+                prog["_sent"] += 1
+            for f in prog["_parts"]:
+                os.remove(f)
             log("  uploaded on attempt", i)
             return True
         except Exception as e:
@@ -151,6 +221,12 @@ def main():
         return
     state = load_state()
     first_run = not state["epg_done"] and not state["failed"]
+    if state.get("split_version") != SPLIT_VERSION:
+        clear_extension()
+        state["split_version"] = SPLIT_VERSION
+        if not first_run:   # re-upload the latest programmes, now cut into parts
+            state["epg_done"] = state["epg_done"][:-FIRST_RUN_UPLOAD]
+        save_state(state)
     now = datetime.now(timezone.utc)
     progs = [p for p in schedule()
              if p["stop"] <= now - timedelta(minutes=3)
