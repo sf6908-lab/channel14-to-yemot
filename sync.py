@@ -220,6 +220,8 @@ def main():
         log("Yemot password secret (YEMOT_PASSWORD) is missing")
         return
     state = load_state()
+    # כשיוטיוב העלה בהצלחה ב־3 השעות האחרונות, האתר לא מעלה (שלא יהיו כפילויות בשלוחה 2)
+    yt_ok = os.path.exists("yt_last_ok.txt") and time.time() - int(open("yt_last_ok.txt").read() or 0) < 3 * 3600
     first_run = not state["epg_done"] and not state["failed"]
     if state.get("split_version") != SPLIT_VERSION:
         clear_extension()
@@ -240,6 +242,10 @@ def main():
     if first_run:
         state["epg_done"].extend(key(p) for p in new[:-FIRST_RUN_UPLOAD])
         new = new[-FIRST_RUN_UPLOAD:]
+    if yt_ok:
+        log("YouTube is working - site parts paused; marking", len(new), "programmes as done")
+        state["epg_done"].extend(key(p) for p in new)
+        new = []
     for p in new:  # oldest first
         log(p["start"].strftime("%d/%m %H:%M UTC"), p["title"])
         k = key(p)
