@@ -7,6 +7,8 @@ import requests
 CHANNEL_ID = "UCKEImtWikw9usC1pl_9m1nQ"   # ערוץ 14 (C14)
 YEMOT_PATH = os.environ.get("YEMOT_PATH", "ivr2:2/")
 TOKEN = os.environ.get("YEMOT_TOKEN", "")
+if not TOKEN and os.environ.get("YEMOT_SYSTEM") and os.environ.get("YEMOT_PASSWORD"):
+    TOKEN = f'{os.environ["YEMOT_SYSTEM"].strip()}:{os.environ["YEMOT_PASSWORD"].strip()}'
 STATE_FILE = "state.json"
 ATTEMPTS = 10            # ניסיונות לכל קובץ
 FIRST_RUN_UPLOAD = 3     # בהרצה הראשונה מעלים רק את 3 האחרונים
@@ -105,7 +107,7 @@ def process(vid):
 
 def main():
     if not TOKEN:
-        log("YEMOT_TOKEN secret is missing")
+        log("Yemot password secret (YEMOT_PASSWORD) is missing")
         return
     state = load_state()
     first_run = not state["done"] and not state["failed"]
