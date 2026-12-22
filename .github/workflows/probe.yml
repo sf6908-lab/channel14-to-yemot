@@ -1,0 +1,13 @@
+name: probe
+on: push
+jobs:
+  p:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: denoland/setup-deno@v2
+      - run: |
+          pip install -q -U --pre "yt-dlp[default]" && yt-dlp --version
+          V=$(yt-dlp --flat-playlist --playlist-end 1 --print id "https://www.youtube.com/channel/UCKEImtWikw9usC1pl_9m1nQ/videos")
+          echo "LATEST $V"
+          yt-dlp -f bestaudio -o "in.%(ext)s" "https://www.youtube.com/watch?v=$V" 2>&1 | tail -3 | sed 's/^/RESULT /'
+          ls -la in.* 2>/dev/null | sed 's/^/RESULT /' || true
