@@ -1,5 +1,6 @@
 """Records finished Channel 14 programmes from the channel's own catch-up server (tv.c14.co.il)
-and uploads their audio to Yemot HaMashiach extension 2, cut into short parts at natural pauses."""
+and uploads their audio to Yemot HaMashiach: extension 2 cut into short parts at natural pauses,
+extension 4 the whole programme."""
 import gzip, json, os, re, subprocess, sys, time
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
@@ -12,6 +13,7 @@ EPOCH = datetime(2001, 1, 1, tzinfo=timezone.utc)      # the server counts ms fr
 EPG_URLS = ["https://www.open-epg.com/files/israel.xml.gz", "https://www.open-epg.com/files/israel.xml"]
 EPG_CHANNEL = "channel14.il"
 YEMOT_PATH = os.environ.get("YEMOT_PATH", "ivr2:2/")
+FULL_PATH = os.environ.get("FULL_PATH", "ivr2:4/")     # שלוחה 4: התוכניות המלאות, בלי חיתוך
 TOKEN = os.environ.get("YEMOT_TOKEN", "")
 if not TOKEN and os.environ.get("YEMOT_SYSTEM") and os.environ.get("YEMOT_PASSWORD"):
     TOKEN = f'{os.environ["YEMOT_SYSTEM"].strip()}:{os.environ["YEMOT_PASSWORD"].strip()}'
@@ -43,6 +45,8 @@ def load_state():
 
 def save_state(s):
     s["epg_done"] = s["epg_done"][-3000:]
+    if "full_done" in s:
+        s["full_done"] = s["full_done"][-3000:]
     with open(STATE_FILE, "w", encoding="utf-8") as f:
         json.dump(s, f, ensure_ascii=False, indent=1)
 
@@ -182,10 +186,10 @@ def clear_extension():
         log("  ", yemot("FileAction", action="delete", **{f"what{i}": w for i, w in enumerate(files)}).get("responseStatus"))
 
 
-def upload(path, title):
+def upload(path, title, dest=None):
     with open(path, "rb") as f:
         r = requests.post("https://www.call2all.co.il/ym/api/UploadFile",
-                          data={"token": TOKEN, "path": YEMOT_PATH, "convertAudio": "1", "autoNumbering": "true"},
+                          data={"token": TOKEN, "path": dest or YEMOT_PATH, "convertAudio": "1", "autoNumbering": "true"},
                           files={"file": ("audio.mp3", f, "audio/mpeg")}, timeout=900)
     j = r.json()
     if j.get("responseStatus") != "OK":
@@ -193,19 +197,31 @@ def upload(path, title):
     return j
 
 
-def process(prog):
+def process(prog, want_parts, want_full):
+    """Downloads the programme once; uploads it whole to extension 4 and/or cut into parts to extension 2."""
     last = None
     for i in range(1, ATTEMPTS + 1):
         try:
-            if not prog.get("_parts"):
-                prog["_parts"] = split(download(prog))
-                prog["_sent"] = 0
-            while prog["_sent"] < len(prog["_parts"]):
-                upload(prog["_parts"][prog["_sent"]], prog["title"])
-                prog["_sent"] += 1
-            for f in prog["_parts"]:
-                os.remove(f)
-            log("  uploaded on attempt", i)
+            if not prog.get("_audio") or not os.path.exists(prog["_audio"]):
+                prog["_audio"] = download(prog, "full.mp3")
+            if want_full and not prog.get("_full_ok"):
+                upload(prog["_audio"], prog["title"], FULL_PATH)
+                prog["_full_ok"] = True
+                log("  full programme uploaded to", FULL_PATH)
+            if want_parts:
+                if not prog.get("_parts"):
+                    prog["_parts"] = split(prog["_audio"])
+                    prog["_sent"] = 0
+                while prog["_sent"] < len(prog["_parts"]):
+                    upload(prog["_parts"][prog["_sent"]], prog["title"])
+                    prog["_sent"] += 1
+                for f in prog["_parts"]:
+                    os.remove(f)
+                prog["_parts"] = []
+                prog["_parts_ok"] = True
+            if os.path.exists(prog["_audio"]):
+                os.remove(prog["_audio"])
+            log("  done on attempt", i)
             return True
         except Exception as e:
             last = e
@@ -242,19 +258,34 @@ def main():
     if first_run:
         state["epg_done"].extend(key(p) for p in new[:-FIRST_RUN_UPLOAD])
         new = new[-FIRST_RUN_UPLOAD:]
+    if "full_done" not in state:   # שלוחה 4 מתחילה מ־3 התוכניות האחרונות
+        state["full_done"] = [key(p) for p in progs[:-FIRST_RUN_UPLOAD]]
+        state["full_failed"] = {}
     if yt_ok:
         log("YouTube is working - site parts paused; marking", len(new), "programmes as done")
         state["epg_done"].extend(key(p) for p in new)
         new = []
-    for p in new:  # oldest first
-        log(p["start"].strftime("%d/%m %H:%M UTC"), p["title"])
+    parts_keys = {key(p) for p in new}
+    todo = [p for p in progs if key(p) in parts_keys or key(p) not in state["full_done"]]
+    for p in todo:  # oldest first
         k = key(p)
-        if process(p):
-            state["epg_done"].append(k); state["failed"].pop(k, None)
-        else:
-            state["failed"][k] = state["failed"].get(k, 0) + 1
-            if state["failed"][k] >= 3:
-                state["epg_done"].append(k)
+        want_parts, want_full = k in parts_keys, k not in state["full_done"]
+        log(p["start"].strftime("%d/%m %H:%M UTC"), p["title"], "| parts:", want_parts, "| full:", want_full)
+        ok = process(p, want_parts, want_full)
+        if want_full:
+            if p.get("_full_ok"):
+                state["full_done"].append(k); state["full_failed"].pop(k, None)
+            else:
+                state["full_failed"][k] = state["full_failed"].get(k, 0) + 1
+                if state["full_failed"][k] >= 3:
+                    state["full_done"].append(k)
+        if want_parts:
+            if ok or p.get("_parts_ok"):
+                state["epg_done"].append(k); state["failed"].pop(k, None)
+            else:
+                state["failed"][k] = state["failed"].get(k, 0) + 1
+                if state["failed"][k] >= 3:
+                    state["epg_done"].append(k)
         save_state(state)
     save_state(state)
 
