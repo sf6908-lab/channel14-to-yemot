@@ -1,0 +1,63 @@
+name: C14 יוטיוב לשלוחה 2
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: c14-audio
+  cancel-in-progress: false
+
+jobs:
+  youtube:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    services:
+      pot:   # ספק PO-token ל־yt-dlp
+        image: brainicism/bgutil-ytdlp-pot-provider
+        ports:
+          - 4416:4416
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - name: Install
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+          pip install -q -U "yt-dlp[default]" bgutil-ytdlp-pot-provider requests
+      - name: WARP
+        run: |
+          curl -fsSL https://pkg.cloudflareclient.com/pubkey.gpg | sudo gpg --yes --dearmor -o /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg
+          echo "deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/cloudflare-client.list
+          sudo apt-get update -qq && sudo apt-get install -y -qq cloudflare-warp
+          sleep 3
+          warp-cli --accept-tos registration new
+          warp-cli --accept-tos mode proxy
+          warp-cli --accept-tos connect
+          sleep 6
+          curl -s --socks5-hostname 127.0.0.1:40000 https://www.cloudflare.com/cdn-cgi/trace | grep -E "warp|ip=" || echo "WARP not ready"
+      - name: Upload new videos
+        env:
+          YEMOT_SYSTEM: ${{ vars.YEMOT_SYSTEM }}
+          YEMOT_PASSWORD: ${{ secrets.YEMOT_PASSWORD }}
+          YT_PROXY: socks5://127.0.0.1:40000
+        run: |
+          set +e
+          python yt.py
+      - name: Save done.txt
+        run: |
+          rm -f yt_audio.*
+          git config user.name "sync-bot"
+          git config user.email "sync-bot@users.noreply.github.com"
+          git add done.txt yt_failed.json yt_last_ok.txt 2>/dev/null
+          git diff --cached --quiet && exit 0
+          git commit -m "youtube: update done.txt"
+          for i in 1 2 3; do git pull --rebase -q && git push -q && break; sleep 5; done
