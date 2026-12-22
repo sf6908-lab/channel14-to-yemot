@@ -1,0 +1,8 @@
+name: probe
+on: push
+jobs:
+  p:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          for u in "https://api.c14.co.il/now14-api/v1/articles?offset=0&number=5" "https://www.c14.co.il/article/2002388" "https://www.c14.co.il/api/news-flash?limit=3" "https://www.c14.co.il/" "https://c14.co.il/" "https://api.c14.co.il/public/v1/homepage/events"; do echo "$(curl -s -o /dev/null -w '%{http_code}' -A 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36' "$u") $u"; done
