@@ -36,6 +36,8 @@ jobs:
       - name: Sync
         env:
           YEMOT_TOKEN: ${{ secrets.YEMOT_TOKEN }}
+          YEMOT_SYSTEM: ${{ vars.YEMOT_SYSTEM }}
+          YEMOT_PASSWORD: ${{ secrets.YEMOT_PASSWORD }}
         run: python sync.py
       - name: Save progress
         run: |
