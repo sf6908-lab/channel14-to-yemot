@@ -1,6 +1,6 @@
 """Records finished Channel 14 programmes from the channel's own catch-up server (tv.c14.co.il)
 and uploads their audio to Yemot HaMashiach: extension 2 cut into short parts at natural pauses,
-extension 4 the whole programme."""
+extension 3 the whole programme."""
 import gzip, json, os, re, subprocess, sys, time
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
@@ -13,7 +13,7 @@ EPOCH = datetime(2001, 1, 1, tzinfo=timezone.utc)      # the server counts ms fr
 EPG_URLS = ["https://www.open-epg.com/files/israel.xml.gz", "https://www.open-epg.com/files/israel.xml"]
 EPG_CHANNEL = "channel14.il"
 YEMOT_PATH = os.environ.get("YEMOT_PATH", "ivr2:2/")
-FULL_PATH = os.environ.get("FULL_PATH", "ivr2:4/")     # שלוחה 4: התוכניות המלאות, בלי חיתוך
+FULL_PATH = os.environ.get("FULL_PATH", "ivr2:3/")     # שלוחה 3: התוכניות המלאות, בלי חיתוך
 TOKEN = os.environ.get("YEMOT_TOKEN", "")
 if not TOKEN and os.environ.get("YEMOT_SYSTEM") and os.environ.get("YEMOT_PASSWORD"):
     TOKEN = f'{os.environ["YEMOT_SYSTEM"].strip()}:{os.environ["YEMOT_PASSWORD"].strip()}'
