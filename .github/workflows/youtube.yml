@@ -15,7 +15,7 @@ concurrency:
 jobs:
   youtube:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     services:
       pot:   # ספק PO-token ל־yt-dlp
         image: brainicism/bgutil-ytdlp-pot-provider
@@ -49,12 +49,13 @@ jobs:
           YEMOT_SYSTEM: ${{ vars.YEMOT_SYSTEM }}
           YEMOT_PASSWORD: ${{ secrets.YEMOT_PASSWORD }}
           YT_PROXY: socks5://127.0.0.1:40000
+          DRIVE_WEBAPP_URL: ${{ secrets.DRIVE_WEBAPP_URL }}
         run: |
           set +e
           python yt.py
       - name: Save done.txt
         run: |
-          rm -f yt_audio.*
+          rm -f yt_audio.* yt_video.*
           git config user.name "sync-bot"
           git config user.email "sync-bot@users.noreply.github.com"
           git add done.txt yt_failed.json yt_last_ok.txt 2>/dev/null
