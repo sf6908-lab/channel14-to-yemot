@@ -12,16 +12,16 @@ concurrency:
 jobs:
   music:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - name: Check mail queue
         id: q
         env:
           DRIVE_WEBAPP_URL: ${{ secrets.DRIVE_WEBAPP_URL }}
         run: |
-          curl -sL "$DRIVE_WEBAPP_URL?a=music" -o "$RUNNER_TEMP/queue.json"
+          curl -sL --retry 5 --retry-delay 10 -m 120 "$DRIVE_WEBAPP_URL?a=music" -o "$RUNNER_TEMP/queue.json"
           cat "$RUNNER_TEMP/queue.json"
-          n=$(python3 -c "import json;print(len(json.load(open('$RUNNER_TEMP/queue.json')).get('items',[])))" 2>/dev/null || echo 0)
+          n=$(python3 -c "import json;print(len(json.load(open('$RUNNER_TEMP/queue.json')).get('jobs',[])))" 2>/dev/null || echo 0)
           echo "n=$n" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v4
         if: steps.q.outputs.n != '0'
@@ -38,7 +38,7 @@ jobs:
         run: |
           docker run -d -p 4416:4416 brainicism/bgutil-ytdlp-pot-provider
           sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
-          pip install -q -U "yt-dlp[default]" bgutil-ytdlp-pot-provider requests
+          pip install -q -U --pre "yt-dlp[default]" bgutil-ytdlp-pot-provider requests
           curl -fsSL https://pkg.cloudflareclient.com/pubkey.gpg | sudo gpg --yes --dearmor -o /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg
           echo "deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/cloudflare-client.list
           sudo apt-get update -qq && sudo apt-get install -y -qq cloudflare-warp
