@@ -128,11 +128,58 @@ function musicLabel_() {
   return GmailApp.getUserLabelByName(MUSIC_LABEL) || GmailApp.createLabel(MUSIC_LABEL);
 }
 
+// רק מיילים שנשלחו באמת ל־+music (או התשובות שלנו) נכנסים לתווית
+function isMusicMsg_(m) {
+  const to = (m.getTo() + ' ' + m.getCc() + ' ' + (m.getHeader('Delivered-To') || '')).toLowerCase();
+  return to.indexOf(MUSIC_TO) >= 0;
+}
+
 function labelMusic_() {
-  const threads = GmailApp.search('to:' + MUSIC_TO + ' newer_than:7d', 0, 50);
+  const threads = GmailApp.search('to:' + MUSIC_TO + ' newer_than:7d', 0, 50).filter(function (t) {
+    return t.getMessages().some(isMusicMsg_);
+  });
   if (threads.length) musicLabel_().addToThreads(threads);
   return threads;
 }
+
+// הרצה ידנית: מוציא מהתווית מיילים שלא שייכים אליה
+function cleanMusicLabel() {
+  const label = musicLabel_();
+  let n = 0;
+  label.getThreads(0, 500).forEach(function (t) {
+    if (!t.getMessages().some(isMusicMsg_)) { t.removeLabel(label); n++; }
+  });
+  Logger.log('הוסרו מהתווית: ' + n);
+}
+
+// הרצה ידנית: שומר עותק של קבצי הקוד החשובים בתיקיית הקבצים הרגישים
+function backupCode() {
+  const it = DriveApp.getRootFolder().getFoldersByName(SENSITIVE);
+  const safeDir = it.hasNext() ? it.next() : DriveApp.createFolder(SENSITIVE);
+  const name = '⚠️ קוד המערכת - ערוץ 14 ומוזיקה (גיבוי)';
+  const di = safeDir.getFoldersByName(name);
+  const dir = di.hasNext() ? di.next() : safeDir.createFolder(name);
+  const base = 'https://raw.githubusercontent.com/sf6908-lab/channel14-to-yemot/main/';
+  const files = {
+    'apps_script/Code.gs': '⚠️ קוד Apps Script - דרייב, מייל ומוזיקה.gs.txt',
+    'yt.py': '⚠️ yt.py - ערוץ 14 לשלוחה 2 ולדרייב.py.txt',
+    'music.py': '⚠️ music.py - מוזיקה מהמייל לדרייב.py.txt',
+    '.github/workflows/youtube.yml': '⚠️ youtube.yml - תזמון ערוץ 14.yml.txt',
+    '.github/workflows/music.yml': '⚠️ music.yml - תזמון מוזיקה.yml.txt'
+  };
+  Object.keys(files).forEach(function (p) {
+    const txt = UrlFetchApp.fetch(base + p + '?t=' + Date.now()).getContentText();
+    const old = dir.getFilesByName(files[p]);
+    while (old.hasNext()) old.next().setTrashed(true);
+    dir.createFile(files[p], txt, MimeType.PLAIN_TEXT);
+  });
+  dir.createFile('⚠️ קרא אותי.txt', 'קוד המקור המלא נמצא ב־GitHub: https://github.com/sf6908-lab/channel14-to-yemot\n' +
+    'Apps Script: פרויקט "ערוץ 14 לדרייב ומייל". כתובת ה־Web App שמורה ב־GitHub כ־secret בשם DRIVE_WEBAPP_URL - לא לשתף.\n' +
+    'עודכן: ' + new Date());
+  Logger.log('נשמר: ' + dir.getUrl());
+}
+
+function maintenance() { cleanMusicLabel(); backupCode(); }
 
 const MUSIC_MAX_LINKS = 20, MUSIC_MAX_TRIES = 6;
 
