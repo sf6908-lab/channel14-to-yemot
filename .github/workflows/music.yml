@@ -1,0 +1,57 @@
+name: 🎵 מוזיקה מהמייל לדרייב
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: music
+  cancel-in-progress: false
+
+jobs:
+  music:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check mail queue
+        id: q
+        env:
+          DRIVE_WEBAPP_URL: ${{ secrets.DRIVE_WEBAPP_URL }}
+        run: |
+          curl -sL "$DRIVE_WEBAPP_URL?a=music" -o "$RUNNER_TEMP/queue.json"
+          cat "$RUNNER_TEMP/queue.json"
+          n=$(python3 -c "import json;print(len(json.load(open('$RUNNER_TEMP/queue.json')).get('items',[])))" 2>/dev/null || echo 0)
+          echo "n=$n" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        if: steps.q.outputs.n != '0'
+      - uses: actions/setup-python@v5
+        if: steps.q.outputs.n != '0'
+        with:
+          python-version: "3.12"
+      - uses: denoland/setup-deno@v2
+        if: steps.q.outputs.n != '0'
+        with:
+          deno-version: v2.x
+      - name: Install + WARP
+        if: steps.q.outputs.n != '0'
+        run: |
+          docker run -d -p 4416:4416 brainicism/bgutil-ytdlp-pot-provider
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+          pip install -q -U "yt-dlp[default]" bgutil-ytdlp-pot-provider requests
+          curl -fsSL https://pkg.cloudflareclient.com/pubkey.gpg | sudo gpg --yes --dearmor -o /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg
+          echo "deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/cloudflare-client.list
+          sudo apt-get update -qq && sudo apt-get install -y -qq cloudflare-warp
+          sleep 3
+          warp-cli --accept-tos registration new
+          warp-cli --accept-tos mode proxy
+          warp-cli --accept-tos connect
+          sleep 6
+      - name: Download + upload
+        if: steps.q.outputs.n != '0'
+        env:
+          YT_PROXY: socks5://127.0.0.1:40000
+          DRIVE_WEBAPP_URL: ${{ secrets.DRIVE_WEBAPP_URL }}
+        run: |
+          cp "$RUNNER_TEMP/queue.json" .
+          python music.py
