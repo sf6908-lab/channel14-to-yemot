@@ -32,7 +32,7 @@ def download(url):
         client = CLIENTS[(attempt - 1) % len(CLIENTS)]
         no_proxy = attempt > TRIES - 2            # שני הניסיונות האחרונים - ישירות, בלי WARP
         args = ["--socket-timeout", "30", "-f", "bestaudio/best", "-x", "--audio-format", "mp3",
-                "--audio-quality", "0", "--print", "after_move:%(title)s", "-o", "music.%(ext)s"]
+                "--audio-quality", "0", "--print", "after_move:%(title)s", "-o", "music.%(ext)s", "--embed-thumbnail", "--convert-thumbnails", "jpg", "--embed-metadata"]
         if ALLOWED_CHANNEL_ID:
             args += ["--match-filter", f"channel_id={ALLOWED_CHANNEL_ID}"]
         try:
